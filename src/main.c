@@ -22,6 +22,7 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint64_t u64;
 
+/*
 typedef enum {
     CHIP8  = 0,
     CHIP8x = 1,
@@ -30,16 +31,17 @@ typedef enum {
     MCHIP8 = 4,
     XOCHIP = 5,
 } Variant;
+*/
 
 static const u16 SMALL_FONT_ADDR  = 0x00;
-static const u16 BIG_FONT_ADDR    = 0x50;
+// static const u16 BIG_FONT_ADDR    = 0x50;
 // The digits can be stored anywhere in the interpreters
 // allocated space, [0 - 511]
 static const u16 RAM_PROGRAM_BASE   = 0x200; // 512
-static const u16 RAM_PROGRAM_ETI660 = 0x600; // 1536
-static const u16 RAM_END            = 0xFFF; // 4095
+// static const u16 RAM_PROGRAM_ETI660 = 0x600; // 1536
+// static const u16 RAM_END            = 0xFFF; // 4095
 
-static const u8 SCALE = 5;
+static const u8 SCALE = 5; // Changes based on variant
 static const eadk_color_t FORE = 0xFFFF;
 static const eadk_color_t BACK = 0x0000;
 static const eadk_color_t DIFF = FORE - BACK;
@@ -63,6 +65,7 @@ static const u8 SMALL_FONT[0x50] = {
     0xF0, 0x80, 0xF0, 0x80, 0x80,
 };
 
+/*
 static const u8 BIG_FONT[100] = {
     0x3C, 0x7E, 0xE7, 0xC3, 0xC3, 0xC3, 0xC3, 0xE7, 0x7E, 0x3C, // big 0
     0x18, 0x38, 0x58, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, // big 1
@@ -76,6 +79,7 @@ static const u8 BIG_FONT[100] = {
     0x3C, 0x7E, 0xC3, 0xC3, 0x7F, 0x3F, 0x03, 0x03, 0x3E, 0x7C  // big 9
     // Thanks Gulrak
 };
+*/
 
 // Handmade ROM to display "N0 R0M"
 static const u8 NOROM[54] = {
@@ -106,18 +110,15 @@ static const eadk_key_t keys[16] = {
     eadk_key_ans,
 };
 
-static const u64 CPU_HZ = 60 * 12;
-static const u8  REG_HZ = 60;
-
-// Run instructions at 720Hz and update DT & ST at 60Hz
-// Update screen if instruction does so.
-
 // ----- Globals -----
 
-static Variant variant = CHIP8;
+// static Variant variant = CHIP8;
+
+static const u8  REG_HZ = 60; // Maybe ?
+static const u64 CPU_HZ = REG_HZ * 15; // Make it change with variant
 
 static u8 ram[4096] = {0};
-static u8 rom[256]  = {0};
+static u8 rom[4096] = {0};
 static u8 V[16]     = {0};
 // Special registers
 static u16 PC = RAM_PROGRAM_BASE;
@@ -129,27 +130,66 @@ static u8  ST = 0x0;
 static u16 stack[16] = {0};
 static u8  kb[16]    = {0};
 static u8 _kb[16]    = {0}; // Previous kb buffer
-static u8  await_key =  0;
 
 // Screen is 64px wide and 32px high
 // To be implemented: variable screen resolutions
 static u8 screen[32 * 64] = {0};
-static u8 draw_flag       =  0;
+static u8 disp_wait       =  0;
 
-static u8 extended_mode = 0;
+// static u8 extended_mode = 0;
+
+// -~-~- Debug -~-~-
+
+static u8 debug = 1;
+static u8 pause = 0;
+static u8 abort_ir = 0;
+
+static u64 _dbg_kb = 0;
+static u64  dbg_kb = 0;
 
 // ----- Init. -----
 
 void load_small_font() {
-    memcpy(ram + SMALL_FONT_ADDR, SMALL_FONT, 50);
+    memcpy(ram + SMALL_FONT_ADDR, SMALL_FONT, 0x50);
 }
 
 void load_big_font() {
-    memcpy(ram + BIG_FONT_ADDR, BIG_FONT, 100);
+    // memcpy(ram + BIG_FONT_ADDR, BIG_FONT, 100);
+    ;
 }
 
 void load_rom() {
-    memcpy(ram + RAM_PROGRAM_BASE, eadk_external_data, eadk_external_data_size * sizeof(char));
+    if (!rom[0]) memcpy(rom, NOROM, 54 * sizeof(u8));
+    else memcpy(ram + RAM_PROGRAM_BASE, rom, 3584 * sizeof(u8));
+}
+
+void reset_VX() {
+    memset(V, 0, 16 * sizeof(u8));
+}
+
+void reset_seq() {
+    memset(ram, 0, 4096 * sizeof(u8));
+    load_small_font();
+
+    PC = RAM_PROGRAM_BASE;
+    II = 0x000;
+    DT = 0x000;
+    ST = 0x000;
+    reset_VX();
+
+    memset(screen, 0, 32 * 64 * sizeof(u8));
+    eadk_display_push_rect_uniform((eadk_rect_t) { 0, 40, 320, 160 }, 0x00);
+    load_rom();
+}
+
+// ----- Memory wrapper -----
+
+u8 ram_read(u16 addr) {
+    return ram[ addr & 0xFFF ];
+}
+
+void ram_write(u16 addr, u8 value) {
+    ram[ addr & 0xFFF ] = value;
 }
 
 // ----- Display -----
@@ -161,12 +201,12 @@ void write_sprite(u8* sprite, u8 n, u8 x, u8 y) {
     y %= 32;
     x %= 64;
 
-    for (u8 iy = 0; iy < n; iy++) {
+    for (u8 iy = 0; iy < n; ++iy) {
         u8 row = sprite[iy];
         u8 ypos = (y + iy);
         if (ypos > 31) return;
 
-        for (u8 ix = 0; ix < 8; ix++) {
+        for (u8 ix = 0; ix < 8; ++ix) {
             u8 xpos = (x + ix);
             if (xpos > 63) break;
 
@@ -180,36 +220,41 @@ void write_sprite(u8* sprite, u8 n, u8 x, u8 y) {
 }
 
 void display_screen() {
-    u16 i = 0;
-    for (u8 y = 0; y < 32; y++) {
-        for (u8 x = 0; x < 64; x++, i++) {
-            eadk_display_push_rect_uniform((eadk_rect_t){ SCALE*x, 40 + SCALE*y, SCALE, SCALE }, DIFF * screen[i] + BACK);
-        }
+    for (u16 i = 0; i < (32 * 64); ++i) {
+        eadk_display_push_rect_uniform((eadk_rect_t){
+            SCALE * (i & 0x3F),
+            SCALE * (i >> 0x6) + 40,
+            SCALE, SCALE
+        }, DIFF * screen[i] + BACK);
     }
-}
+} // Thanks Janitor Raus
 
 // ----- Keyboard -----
 
 void fetch_kb() {
-    eadk_keyboard_state_t keyboard = eadk_keyboard_scan();
-    for (u8 i = 0; i < 16; i++) {
+    u64 keyboard = eadk_keyboard_scan();
+
+    for (u8 i = 0; i < 16; ++i) {
         kb[i] = eadk_keyboard_key_down(keyboard, keys[i]);
     }
 }
 
-u8 kb_first_key() {
-    for (u8 i = 0; i < 16; i++) {
-        if (kb[i]) return i;
-    }
-    return 16; // 16 is no key
+void fetch_dbg_kb() {
+    _dbg_kb = dbg_kb;
+    dbg_kb = eadk_keyboard_scan();
 }
 
-u8 kb_first_released() {
-    for (u8 i = 0; i < 16; i++) {
-        // Trust me it works. You can even do (_kb[i] ^ kb[i]) * _kb[i]
-        if (_kb[i] == kb[i] + 1) return i;
+u8 dbg_just_released(eadk_key_t key) {
+    return eadk_keyboard_key_down(_dbg_kb, key) && !eadk_keyboard_key_down(dbg_kb, key);
+}
+
+void handle_binds() {
+    if (dbg_just_released(eadk_key_minus)) pause = !pause;
+    if (dbg_just_released(eadk_key_ok)) {
+        // Handle ROM selection
+        reset_seq();
     }
-    return 16;
+    if (dbg_just_released(eadk_key_back)) reset_seq();
 }
 
 // ----- Debug -----
@@ -224,12 +269,24 @@ unsigned char* u16tos(u16 instr) {
     digits[3] = N(instr);
     digits[4] = '\0';
 
-    for (u8 i = 0; i < 4; i++) {
+    for (u8 i = 0; i < 4; ++i) {
         unsigned char digit = digits[i];
         digits[i] = (digit > 9) ? 'A' + (digit - 10) : '0' + digit;
     }
 
     return digits;
+}
+
+void debug_instr(u16 instr) {
+    unsigned char* ihex = u16tos(instr);
+    eadk_display_draw_string((const char*)ihex, (eadk_point_t){ 40, 0 }, 1, eadk_color_red, eadk_color_black);
+    free(ihex);
+}
+
+void debug_pc() {
+    unsigned char* ihex = u16tos(PC);
+    eadk_display_draw_string((const char*)ihex, (eadk_point_t){ 40, 20 }, 1, eadk_color_red, eadk_color_black);
+    free(ihex);
 }
 
 // ----- Instructions -----
@@ -240,33 +297,39 @@ void CLS() { // 0x00E0
     memset(screen, 0, sizeof(u8) * 32 * 64);
     eadk_display_push_rect_uniform((eadk_rect_t){ 0, 40, 320, 260 }, BACK);
     // No need to run display screen
-    draw_flag = 1;
+    disp_wait = 1;
 }
 
 void RET() { // 0x00EE
-    PC = stack[--SP];
+    if (!SP) abort_ir = 1;
+    else PC = stack[--SP];
 }
 
 void JP(u16 instr) { // 0x1nnn   Why not JMP ?
-    PC = ADDR(instr) - 2;
+    PC = ADDR(instr);
 }
 
 void CALL(u16 instr) { // 0x2nnn
+    if (SP == 0xF) {
+        abort_ir = 1;
+        return;
+    }
+
     stack[SP++] = PC;
-    PC = ADDR(instr) - 2;
+    PC = ADDR(instr);
 }
 
 void SE_V_BY(u16 instr) { // 0x3xkk
-    PC += 2 * ( V[ X(instr) ] == KK(instr) );
+    if ( V[ X(instr) ] == KK(instr) ) PC += 2;
     // If V[x] == kk, PC += 2. AKA skip next if V[x] == kk
 }
 
 void SNE_V_BY(u16 instr) { // 0x4xkk
-    PC += 2 * ( V[ X(instr) ] != KK(instr) );
+    if ( V[ X(instr) ] != KK(instr) ) PC += 2;
 }
 
 void SE_V_VY(u16 instr) { // 0x5xy0
-    PC += 2* ( V[ Y(instr) ] == V[ X(instr) ] );
+    if ( V[ Y(instr) ] == V[ X(instr) ] ) PC += 2;
     // Skip next instr if V[x] == V[y]
 }
 
@@ -286,20 +349,23 @@ void LD_V_VY(u16 instr) { // 0x8xy0
 }
 
 void OR(u16 instr) { // 0x8xy1
-    V[15] *= (variant >= SCHIP); // @quirk
+    // V[15] *= (variant >= SCHIP); // @quirk
     V[ X(instr) ] |= V [ Y(instr) ];
+    V[15] = 0;
     // V[x] = V[x] | V[y]
 }
 
 void AND(u16 instr) { // 0x8xy2
-    V[15] *= (variant >= SCHIP); // @quirk
+    // V[15] *= (variant >= SCHIP); // @quirk
     V[ X(instr) ] &= V [ Y(instr) ];
+    V[15] = 0;
     // V[x] = V[x] & V[y]
 }
 
 void XOR(u16 instr) { // 0x8xy3
-    V[15] *= (variant >= SCHIP); // @quirk
+    // V[15] *= (variant >= SCHIP); // @quirk
     V[ X(instr) ] ^= V [ Y(instr) ];
+    V[15] = 0;
     // V[x] = V[x] ^ V[y]
 }
 
@@ -326,9 +392,10 @@ void SUB(u16 instr) { // 0x8xy5
 
 void SHR(u16 instr) { // 0x8xy6 {, Vy} ???
     // @quirk
-    u8 i = (variant < SCHIP) ? Y(instr) : X(instr);
-    u8 vf = V[i] & 1;
-    V[ X(instr) ] = V[i] >> 1;
+    // u8 i = (variant < SCHIP) ? Y(instr) : X(instr);
+    u8 y = Y(instr);
+    u8 vf = V[y] & 1;
+    V[ X(instr) ] = V[y] >> 1;
     V[15] = vf;
 }
 
@@ -344,14 +411,15 @@ void SUBN(u16 instr) { // 0x8xy7
 
 void SHL(u16 instr) { // 0x8xyE {, Vy} ???
     // @quirk
-    u8 i = (variant < SCHIP) ? Y(instr) : X(instr);
-    u8 vf = (V[i] >> 7) & 1;
-    V[ X(instr) ] = V[i] << 1;
+    // u8 i = (variant < SCHIP) ? Y(instr) : X(instr);
+    u8 y = Y(instr);
+    u8 vf = (V[y] >> 7) & 1;
+    V[ X(instr) ] = V[y] << 1;
     V[15] = vf;
 }
 
 void SNE_V_VY(u16 instr) { // 0x9xy0
-    PC += 2 * ( V[ X(instr) ] != V[ Y(instr) ] );
+    if ( V[ X(instr) ] != V[ Y(instr) ] ) PC += 2;
     // Skip next if V != Vy
 }
 
@@ -361,8 +429,8 @@ void LD_II(u16 instr) { // 0xAnnn
 
 void JP_V0(u16 instr) { // 0xBnnn
     // @quirk
-    u8 i = (variant >= SCHIP) * X(instr);
-    PC = ADDR(instr) + V[i] - 2;
+    // u8 i = (variant >= SCHIP) * X(instr);
+    PC = ADDR(instr) + V[0];
 }
 
 void RND(u16 instr) { // 0xCxkk
@@ -381,18 +449,18 @@ void DRW(u16 instr) { // 0xDxyn
     u8 y = Y(instr);
     write_sprite(sprite, n, V[x], V[y]);
     display_screen();
-    draw_flag = 1;
+    disp_wait = 1;
 }
 
 void SKP(u16 instr) { // 0xEx9E
     u8 x = X(instr);
-    PC += 2 * kb[ V[x] ];
+    if (kb[ V[x] & 0xF ]) PC += 2;
     // Skip if key with value V[x] is pressed
 }
 
 void SKNP(u16 instr) { // 0xExA1
     u8 x = X(instr);
-    PC += 2 * !kb[ V[x] ];
+    if (!kb[ V[x] & 0xF ]) PC += 2;
     // Skip if key with value V[x] is unpressed
 }
 
@@ -401,10 +469,16 @@ void LD_V_DT(u16 instr) { // 0xFx07
     // Store DT into V[x]
 }
 
-void LD_K(u16 instr, u8 key) { // 0xFx0A
-    // Stop all execution until key K is pressed
-    await_key = 0;
-    V[ X(instr) ] = key;
+void LD_K(u16 instr) { // 0xFx0A
+    for (u8 i = 0; i < 16; ++i) {
+        if (_kb[i] && !kb[i]) {
+            disp_wait = 1;
+            V[ X(instr) ] = i;
+            return;
+        }
+    }
+
+    PC -= 2;
 }
 
 void LD_DT_V(u16 instr) { // 0xFx15
@@ -421,30 +495,28 @@ void ADD_II(u16 instr) { // 0xFx1E
 }
 
 void LD_F(u16 instr) { // 0xFx29
-    II = SMALL_FONT_ADDR + 5 * V[ X(instr) ];
+    II = SMALL_FONT_ADDR + 5 * (V[ X(instr) ] & 0xF);
 }
 
 void LD_B(u16 instr) { // 0xFx33
     u8 vx = V[ X(instr) ];
-    ram[II + 0] = (vx / 100) % 10;
-    ram[II + 1] = (vx / 10)  % 10;
-    ram[II + 2] = vx % 10;
+    ram_write(II + 0, (vx / 100) % 10);
+    ram_write(II + 1, (vx / 10 ) % 10);
+    ram_write(II + 2, vx % 10);
 }
 
 void LD_II_V(u16 instr) { // 0xFx55
     u8 x = X(instr);
-    for (u8 i = 0; i <= x; i++) {
-        ram[i + II] = V[i];
-    }
-    if (variant == CHIP8) II += x + 1;
+    for (u16 i = 0; i <= x; ++i) ram_write(II + i, V[i]);
+    // if (variant == CHIP8)
+    II += x + 1;
 }
 
-void LD_V_II(u16 instr) { // Fx65
+void LD_V_II(u16 instr) { // 0xFx65
     u8 x = X(instr);
-    for (u8 i = 0; i <= x; i++) {
-        V[i] = ram[i + II];
-    }
-    if (variant == CHIP8) II += x + 1;
+    for (u16 i = 0; i <= x; ++i) V[i] = ram_read(II + i);
+    // if (variant == CHIP8)
+    II += x + 1;
 }
 
 // -~-~- SCHIP v1.1 -~-~-
@@ -472,12 +544,14 @@ void EXIT() { // 0x00FD
 
 void LOW() { // 0x00FE
     // @fixme @quirk
-    extended_mode = 0;
+    // extended_mode = 0;
+    ;
 }
 
 void HIGH() { // 0x00FF
     // @fixme @quirk
-    extended_mode = 1;
+    // extended_mode = 1;
+    ;
 }
 
 void DRW0(u16 instr) { // 0xDxy0
@@ -486,23 +560,20 @@ void DRW0(u16 instr) { // 0xDxy0
 }
 
 void LD_BF(u16 instr) { // 0xFx30
-    II = BIG_FONT_ADDR + 10 * X(instr);
+    // II = BIG_FONT_ADDR + 10 * X(instr);
+    ;
 }
 
 void LD_R_VX(u16 instr) { // 0xFx75
     u8 x = X(instr);
     if (x > 7) return;
-    for (u8 i = 0; i < x; i++) {
-        rom[i] = V[i];
-    }
+    // for (u8 i = 0; i <= x; ++i) storage[i] = V[i];
 }
 
 void LD_VX_R(u16 instr) { // 0xFx85
     u8 x = X(instr);
     if (x > 7) return;
-    for (u8 i = 0; i < x; i++) {
-        V[i] = rom[i];
-    }
+    // for (u8 i = 0; i <= x; ++i) V[i] = storage[i];
 }
 
 // -~-~- ERR -~-~-
@@ -515,27 +586,28 @@ void ERR(u16 instr) {
     memcpy(msg + 22, digits, sizeof(char) * 4);
     free(digits);
 
+    abort_ir = 1;
+
     eadk_display_draw_string(msg, (eadk_point_t){0}, 1, eadk_color_red, eadk_color_black);
-    eadk_timing_msleep(5000);
 }
 
 // ----- Step -----
 
 void step() {
-    memcpy(_kb, kb, sizeof(u8) * 16);
-    fetch_kb();
+    if (abort_ir) return;
 
-    if (await_key == 1) {
-        u8 key = kb_first_released();
-        if (key < 16) await_key = 2;
-        return;
+    u16 instr = (ram_read(PC) << 8) | ram_read(PC + 1);
+
+    if (debug) {
+        debug_instr(instr);
+        debug_pc();
     }
 
-    u16 instr = (ram[PC] << 8) | (ram[PC + 1]);
+    if (pause) {
+        if (!dbg_just_released(eadk_key_exe)) return;
+    }
 
-    unsigned char* ihex = u16tos(instr);
-    eadk_display_draw_string((const char*)ihex, (eadk_point_t){0}, 1, eadk_color_red, eadk_color_black);
-    free(ihex);
+    PC += 2;
 
     switch((instr >> 12) & 0xF) {
         case 0:
@@ -625,9 +697,7 @@ void step() {
                     LD_V_DT(instr);
                     break;
                 case 0x0A:
-                    // Kind of scuffed
-                    if (!await_key) await_key = 1;
-                    else if (await_key > 1) LD_K(instr, kb_first_key());
+                    LD_K(instr);
                     break;
                 case 0x15:
                     LD_DT_V(instr);
@@ -657,8 +727,6 @@ void step() {
         default:
             ERR(instr);
     }
-
-    PC += 2;
 }
 
 // ----- Main -----
@@ -666,18 +734,41 @@ void step() {
 int main() {
     eadk_display_push_rect_uniform(eadk_screen_rect, 0x0000);
 
-    load_small_font();
-    load_rom();
+    memcpy(rom, eadk_external_data, eadk_external_data_size * sizeof(unsigned char));
+    reset_seq();
+
+    if (debug) {
+        eadk_display_draw_string("OP: ", (eadk_point_t){0}, true, eadk_color_red, 0x00);
+        eadk_display_draw_string("PC: ", (eadk_point_t){ 0, 20 }, true, eadk_color_red, 0x00);
+    }
 
     while (1) {
-        eadk_timing_msleep(1000/REG_HZ);
+        u64 begin = eadk_timing_millis();
 
-        for (u16 i = 0; (i < CPU_HZ/REG_HZ) && !draw_flag; i++) step();
+        fetch_kb();
+        fetch_dbg_kb();
+        handle_binds();
 
-        if (ST) ST--; // Play sound ...
-        if (DT) DT--;
+        if (!pause) {
+            if (ST) ST--; // Play sound ...
+            if (DT) DT--;
+        }
 
-        draw_flag = 0;
+        if (abort_ir) {
+            eadk_display_draw_string("SIG_ABORT", (eadk_point_t){ 100, 0 }, true, eadk_color_red, 0x00);
+            eadk_timing_msleep(5000);
+            rom[0] = 0;
+            reset_seq();
+        }
+
+        // Execute IPF
+        for (u16 i = 0; (i < CPU_HZ/REG_HZ) && !disp_wait; i++) step();
+
+        disp_wait = 0;
+
+        u64 epoch = eadk_timing_millis() - begin;
+        u64 diff = (1000/REG_HZ) - epoch;
+        if (diff <= 1000/REG_HZ) eadk_timing_msleep(diff); // No underflow
     };
 
     return 0;
