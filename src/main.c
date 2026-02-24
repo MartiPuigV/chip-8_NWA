@@ -25,11 +25,7 @@ typedef uint64_t u64;
 /*
 typedef enum {
     CHIP8  = 0,
-    CHIP8x = 1,
-    CHIP48 = 2,
-    SCHIP  = 3,
-    MCHIP8 = 4,
-    XOCHIP = 5,
+    SCHIP  = 1,
 } Variant;
 */
 
@@ -45,6 +41,7 @@ static const u8 SCALE = 5; // Changes based on variant
 static const eadk_color_t FORE = 0xFFFF;
 static const eadk_color_t BACK = 0x0000;
 static const eadk_color_t DIFF = FORE - BACK;
+static const eadk_rect_t  EMU_RECT = { 0, 40, 320, 160 };
 
 static const u8 SMALL_FONT[0x50] = {
     0xF0, 0x90, 0x90, 0x90, 0xF0,
@@ -140,9 +137,19 @@ static u8 disp_wait       =  0;
 
 // -~-~- Debug -~-~-
 
-static u8 debug = 1;
-static u8 pause = 0;
-static u8 abort_ir = 0;
+typedef enum {
+    DEBUG = 1,
+    PAUSE = 2,
+    ABORT = 4,
+    RESET = 8,
+} DebugSignal;
+
+static u8 debug_mask = 0;
+
+u8 debug_has(DebugSignal sig) { return debug_mask & sig; }
+void debug_add(DebugSignal sig) { debug_mask |= sig; }
+void debug_sub(DebugSignal sig) { debug_mask &= ~sig; }
+void debug_flip_sig(DebugSignal sig) { debug_mask ^= sig; }
 
 static u64 _dbg_kb = 0;
 static u64  dbg_kb = 0;
@@ -163,22 +170,34 @@ void load_rom() {
     else memcpy(ram + RAM_PROGRAM_BASE, rom, 3584 * sizeof(u8));
 }
 
-void reset_VX() {
+void reset_stack() {
+    memset(stack, 0, 16 * sizeof(u16));
+}
+
+void reset_vregs() {
     memset(V, 0, 16 * sizeof(u8));
 }
 
+void reset_debug_mask() {
+    debug_mask = RESET;
+    // debug_mask &= 1; // Only keep debug, if it already was there
+}
+
 void reset_seq() {
+    memset(screen, 0, 32 * 64 * sizeof(u8));
     memset(ram, 0, 4096 * sizeof(u8));
     load_small_font();
 
     PC = RAM_PROGRAM_BASE;
+    SP = 0x000;
     II = 0x000;
     DT = 0x000;
     ST = 0x000;
-    reset_VX();
+    reset_vregs();
+    reset_stack();
+    reset_debug_mask();
 
-    memset(screen, 0, 32 * 64 * sizeof(u8));
-    eadk_display_push_rect_uniform((eadk_rect_t) { 0, 40, 320, 160 }, 0x00);
+    eadk_display_push_rect_uniform(EMU_RECT, 0x00);
     load_rom();
 }
 
@@ -248,13 +267,94 @@ u8 dbg_just_released(eadk_key_t key) {
     return eadk_keyboard_key_down(_dbg_kb, key) && !eadk_keyboard_key_down(dbg_kb, key);
 }
 
-void handle_binds() {
-    if (dbg_just_released(eadk_key_minus)) pause = !pause;
-    if (dbg_just_released(eadk_key_ok)) {
-        // Handle ROM selection
-        reset_seq();
+void clear_center() {
+    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 110, 320, 20 }, 0x00);
+}
+
+void clear_debug_panel() {
+    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 0, 320, 40 }, 0x00);
+}
+
+void draw_string_centered(const char* text, eadk_color_t fore, eadk_color_t back) {
+    clear_center();
+    eadk_display_draw_string(
+        text,
+        (eadk_point_t) { 160 - 10*(strlen(text)/2), 110 },
+        true, fore, back
+    );
+}
+
+void display_debug() {
+    clear_debug_panel();
+    eadk_display_draw_string("OP: ", (eadk_point_t){0}, true, eadk_color_red, 0x00);
+    eadk_display_draw_string("PC: ", (eadk_point_t){ 0, 20 }, true, eadk_color_red, 0x00);
+
+    if (debug_has(PAUSE)) {
+        eadk_display_draw_string("PAUSED", (eadk_point_t){ 100, 0 }, true, eadk_color_red, 0x00);
     }
-    if (dbg_just_released(eadk_key_back)) reset_seq();
+}
+
+void menu_select_rom() {
+    eadk_display_push_rect_uniform(EMU_RECT, 0x00);
+    const char* rom_names[0xFF] = {0};
+    const int records = extapp_fileListWithExtension(rom_names, 0xFF, "ch8");
+
+    if (records < 1) { // -1 err or 0 no .ch8 files
+        draw_string_centered("Couldn't find any ROMs", 0xFFFF, 0x00);
+        eadk_timing_msleep(5000);
+        return;
+    }
+
+    u8 idx = 0;
+    draw_string_centered(rom_names[0], 0xFFFF, 0x00);
+
+    while (1) {
+        eadk_timing_msleep(50);
+        fetch_dbg_kb();
+
+        if (dbg_just_released(eadk_key_plus) || dbg_just_released(eadk_key_up)) ++idx;
+        else if (dbg_just_released(eadk_key_minus) || dbg_just_released(eadk_key_down)) --idx;
+        else if (dbg_just_released(eadk_key_ok) || dbg_just_released(eadk_key_exe)) break;
+        else continue;
+
+        idx = (idx + records) % records;
+        draw_string_centered(rom_names[idx], 0xFFFF, 0x00);
+    }
+
+    size_t file_size = 0;
+    const char* buffer = extapp_fileRead(rom_names[idx], &file_size);
+
+    if (file_size > 3584) {
+        draw_string_centered("ROM size over 3584 bytes", 0xFFFF, 0x00);
+        eadk_timing_msleep(500);
+        menu_select_rom(); // Don't like this @fixme
+    } else {
+        draw_string_centered("Loaded ROM!", 0xFFFF, 0x00);
+        eadk_timing_msleep(500);
+        memcpy(rom, buffer, file_size);
+    }
+
+    eadk_display_push_rect_uniform(eadk_screen_rect, 0x00);
+}
+
+void handle_binds() {
+    if (dbg_just_released(eadk_key_minus)) {
+        debug_flip_sig(PAUSE);
+        eadk_display_push_rect_uniform((eadk_rect_t){ 100, 0, 220, 40 }, 0x00);
+    }
+
+    if (dbg_just_released(eadk_key_ok)) {
+        menu_select_rom();
+        debug_add(RESET);
+    }
+
+    if (dbg_just_released(eadk_key_back)) debug_add(RESET);
+
+    if (dbg_just_released(eadk_key_var)) {
+        debug_flip_sig(DEBUG);
+        clear_debug_panel();
+        if (debug_has(DEBUG)) display_debug();
+    }
 }
 
 // ----- Debug -----
@@ -295,13 +395,13 @@ void debug_pc() {
 
 void CLS() { // 0x00E0
     memset(screen, 0, sizeof(u8) * 32 * 64);
-    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 40, 320, 260 }, BACK);
+    eadk_display_push_rect_uniform(EMU_RECT, BACK);
     // No need to run display screen
     disp_wait = 1;
 }
 
 void RET() { // 0x00EE
-    if (!SP) abort_ir = 1;
+    if (!SP) debug_add(ABORT);
     else PC = stack[--SP];
 }
 
@@ -311,7 +411,7 @@ void JP(u16 instr) { // 0x1nnn   Why not JMP ?
 
 void CALL(u16 instr) { // 0x2nnn
     if (SP == 0xF) {
-        abort_ir = 1;
+        debug_add(ABORT);
         return;
     }
 
@@ -586,7 +686,7 @@ void ERR(u16 instr) {
     memcpy(msg + 22, digits, sizeof(char) * 4);
     free(digits);
 
-    abort_ir = 1;
+    debug_add(ABORT);
 
     eadk_display_draw_string(msg, (eadk_point_t){0}, 1, eadk_color_red, eadk_color_black);
 }
@@ -594,17 +694,21 @@ void ERR(u16 instr) {
 // ----- Step -----
 
 void step() {
-    if (abort_ir) return;
+    if (debug_has(ABORT)) return;
 
     u16 instr = (ram_read(PC) << 8) | ram_read(PC + 1);
 
-    if (debug) {
+    if (debug_has(DEBUG)) {
         debug_instr(instr);
         debug_pc();
     }
 
-    if (pause) {
-        if (!dbg_just_released(eadk_key_exe)) return;
+    while (debug_has(PAUSE)) {
+        fetch_dbg_kb();
+        handle_binds();
+        if (dbg_just_released(eadk_key_exe)) break;
+        if (debug_has(RESET)) return;
+        eadk_timing_msleep(10);
     }
 
     PC += 2;
@@ -733,43 +837,43 @@ void step() {
 
 int main() {
     eadk_display_push_rect_uniform(eadk_screen_rect, 0x0000);
-
-    memcpy(rom, eadk_external_data, eadk_external_data_size * sizeof(unsigned char));
-    reset_seq();
-
-    if (debug) {
-        eadk_display_draw_string("OP: ", (eadk_point_t){0}, true, eadk_color_red, 0x00);
-        eadk_display_draw_string("PC: ", (eadk_point_t){ 0, 20 }, true, eadk_color_red, 0x00);
-    }
+    eadk_timing_msleep(500);
+    memcpy(rom, NOROM, 54 * sizeof(u8));
 
     while (1) {
-        u64 begin = eadk_timing_millis();
+        reset_seq();
+        debug_sub(RESET);
+        clear_debug_panel();
 
-        fetch_kb();
-        fetch_dbg_kb();
-        handle_binds();
+        while (1) {
+            u64 begin = eadk_timing_millis();
 
-        if (!pause) {
+            fetch_kb();
+            fetch_dbg_kb();
+            handle_binds();
+
+            if (debug_has(RESET)) break;
+
             if (ST) ST--; // Play sound ...
             if (DT) DT--;
-        }
 
-        if (abort_ir) {
-            eadk_display_draw_string("SIG_ABORT", (eadk_point_t){ 100, 0 }, true, eadk_color_red, 0x00);
-            eadk_timing_msleep(5000);
-            rom[0] = 0;
-            reset_seq();
-        }
+            if (debug_has(ABORT)) {
+                eadk_display_draw_string("SIG_ABORT", (eadk_point_t){ 100, 20 }, true, eadk_color_red, 0x00);
+                eadk_timing_msleep(1000);
+                eadk_display_push_rect_uniform((eadk_rect_t){ 0, 0, 320, 40 }, 0x00);
+                break;
+            }
 
-        // Execute IPF
-        for (u16 i = 0; (i < CPU_HZ/REG_HZ) && !disp_wait; i++) step();
+            // Execute IPF
+            for (u16 i = 0; (i < CPU_HZ/REG_HZ) && !disp_wait; i++) step();
 
-        disp_wait = 0;
+            disp_wait = 0;
 
-        u64 epoch = eadk_timing_millis() - begin;
-        u64 diff = (1000/REG_HZ) - epoch;
-        if (diff <= 1000/REG_HZ) eadk_timing_msleep(diff); // No underflow
-    };
+            u64 epoch = eadk_timing_millis() - begin;
+            u64 diff = (1000/REG_HZ) - epoch;
+            if (diff <= 1000/REG_HZ) eadk_timing_msleep(diff); // No underflow
+        };
+    }
 
     return 0;
 }
