@@ -166,8 +166,8 @@ void load_big_font() {
 }
 
 void load_rom() {
-    if (!rom[0]) memcpy(rom, NOROM, 54 * sizeof(u8));
-    else memcpy(ram + RAM_PROGRAM_BASE, rom, 3584 * sizeof(u8));
+    // if (!(rom[0]<<8) | rom[1])) memcpy(rom, NOROM, 54 * sizeof(u8));
+    memcpy(ram + RAM_PROGRAM_BASE, rom, 3584 * sizeof(u8));
 }
 
 void reset_stack() {
@@ -254,6 +254,7 @@ void fetch_kb() {
     u64 keyboard = eadk_keyboard_scan();
 
     for (u8 i = 0; i < 16; ++i) {
+        _kb[i] = kb[i];
         kb[i] = eadk_keyboard_key_down(keyboard, keys[i]);
     }
 }
@@ -261,100 +262,6 @@ void fetch_kb() {
 void fetch_dbg_kb() {
     _dbg_kb = dbg_kb;
     dbg_kb = eadk_keyboard_scan();
-}
-
-u8 dbg_just_released(eadk_key_t key) {
-    return eadk_keyboard_key_down(_dbg_kb, key) && !eadk_keyboard_key_down(dbg_kb, key);
-}
-
-void clear_center() {
-    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 110, 320, 20 }, 0x00);
-}
-
-void clear_debug_panel() {
-    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 0, 320, 40 }, 0x00);
-}
-
-void draw_string_centered(const char* text, eadk_color_t fore, eadk_color_t back) {
-    clear_center();
-    eadk_display_draw_string(
-        text,
-        (eadk_point_t) { 160 - 10*(strlen(text)/2), 110 },
-        true, fore, back
-    );
-}
-
-void display_debug() {
-    clear_debug_panel();
-    eadk_display_draw_string("OP: ", (eadk_point_t){0}, true, eadk_color_red, 0x00);
-    eadk_display_draw_string("PC: ", (eadk_point_t){ 0, 20 }, true, eadk_color_red, 0x00);
-
-    if (debug_has(PAUSE)) {
-        eadk_display_draw_string("PAUSED", (eadk_point_t){ 100, 0 }, true, eadk_color_red, 0x00);
-    }
-}
-
-void menu_select_rom() {
-    eadk_display_push_rect_uniform(EMU_RECT, 0x00);
-    const char* rom_names[0xFF] = {0};
-    const int records = extapp_fileListWithExtension(rom_names, 0xFF, "ch8");
-
-    if (records < 1) { // -1 err or 0 no .ch8 files
-        draw_string_centered("Couldn't find any ROMs", 0xFFFF, 0x00);
-        eadk_timing_msleep(5000);
-        return;
-    }
-
-    u8 idx = 0;
-    draw_string_centered(rom_names[0], 0xFFFF, 0x00);
-
-    while (1) {
-        eadk_timing_msleep(50);
-        fetch_dbg_kb();
-
-        if (dbg_just_released(eadk_key_plus) || dbg_just_released(eadk_key_up)) ++idx;
-        else if (dbg_just_released(eadk_key_minus) || dbg_just_released(eadk_key_down)) --idx;
-        else if (dbg_just_released(eadk_key_ok) || dbg_just_released(eadk_key_exe)) break;
-        else continue;
-
-        idx = (idx + records) % records;
-        draw_string_centered(rom_names[idx], 0xFFFF, 0x00);
-    }
-
-    size_t file_size = 0;
-    const char* buffer = extapp_fileRead(rom_names[idx], &file_size);
-
-    if (file_size > 3584) {
-        draw_string_centered("ROM size over 3584 bytes", 0xFFFF, 0x00);
-        eadk_timing_msleep(500);
-        menu_select_rom(); // Don't like this @fixme
-    } else {
-        draw_string_centered("Loaded ROM!", 0xFFFF, 0x00);
-        eadk_timing_msleep(500);
-        memcpy(rom, buffer, file_size);
-    }
-
-    eadk_display_push_rect_uniform(eadk_screen_rect, 0x00);
-}
-
-void handle_binds() {
-    if (dbg_just_released(eadk_key_minus)) {
-        debug_flip_sig(PAUSE);
-        eadk_display_push_rect_uniform((eadk_rect_t){ 100, 0, 220, 40 }, 0x00);
-    }
-
-    if (dbg_just_released(eadk_key_ok)) {
-        menu_select_rom();
-        debug_add(RESET);
-    }
-
-    if (dbg_just_released(eadk_key_back)) debug_add(RESET);
-
-    if (dbg_just_released(eadk_key_var)) {
-        debug_flip_sig(DEBUG);
-        clear_debug_panel();
-        if (debug_has(DEBUG)) display_debug();
-    }
 }
 
 // ----- Debug -----
@@ -387,6 +294,105 @@ void debug_pc() {
     unsigned char* ihex = u16tos(PC);
     eadk_display_draw_string((const char*)ihex, (eadk_point_t){ 40, 20 }, 1, eadk_color_red, eadk_color_black);
     free(ihex);
+}
+
+u8 dbg_just_released(eadk_key_t key) {
+    return eadk_keyboard_key_down(_dbg_kb, key) && !eadk_keyboard_key_down(dbg_kb, key);
+}
+
+void clear_center() {
+    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 110, 320, 20 }, 0x00);
+}
+
+void clear_debug_panel() {
+    eadk_display_push_rect_uniform((eadk_rect_t){ 0, 0, 320, 40 }, 0x00);
+}
+
+void draw_string_centered(const char* text, eadk_color_t fore, eadk_color_t back) {
+    clear_center();
+    eadk_display_draw_string(
+        text,
+        (eadk_point_t) { 160 - 10*(strlen(text)/2), 110 },
+        true, fore, back
+    );
+}
+
+void display_debug_panel(u16 instr) {
+    clear_debug_panel();
+    eadk_display_draw_string("OP: ", (eadk_point_t){0}, true, eadk_color_red, 0x00);
+    eadk_display_draw_string("PC: ", (eadk_point_t){ 0, 20 }, true, eadk_color_red, 0x00);
+
+    debug_instr(instr);
+    debug_pc();
+
+    if (debug_has(PAUSE)) {
+        eadk_display_draw_string("PAUSED", (eadk_point_t){ 100, 0 }, true, eadk_color_red, 0x00);
+    }
+}
+
+void menu_select_rom() {
+    eadk_display_push_rect_uniform(EMU_RECT, 0x00);
+    const char* rom_names[0xFF] = {0};
+    const int records = extapp_fileListWithExtension(rom_names, 0xFF, "ch8");
+
+    if (records < 1) { // -1 err or 0 no .ch8 files
+        draw_string_centered("Couldn't find any ROMs", 0xFFFF, 0x00);
+        eadk_timing_msleep(5000);
+        return;
+    }
+
+    int idx = 0;
+    draw_string_centered(rom_names[0], 0xFFFF, 0x00);
+
+    while (1) {
+        eadk_timing_msleep(50);
+        fetch_dbg_kb();
+
+        if (dbg_just_released(eadk_key_plus) || dbg_just_released(eadk_key_up)) ++idx;
+        else if (dbg_just_released(eadk_key_minus) || dbg_just_released(eadk_key_down)) --idx;
+        else if (dbg_just_released(eadk_key_ok) || dbg_just_released(eadk_key_exe)) break;
+        else continue;
+
+        idx = (idx + records) % records;
+        draw_string_centered(rom_names[idx], 0xFFFF, 0x00);
+    }
+
+    size_t file_size = 0;
+    const char* buffer = extapp_fileRead(rom_names[idx], &file_size);
+
+    if (file_size > 3584) {
+        draw_string_centered("ROM size over 3584 bytes", 0xFFFF, 0x00);
+        eadk_timing_msleep(500);
+        menu_select_rom(); // Don't like this @fixme
+    } else {
+        memset(rom, 0, 4096 * sizeof(u8));
+        memcpy(rom, buffer, file_size);
+        draw_string_centered("Loaded ROM!", 0xFFFF, 0x00);
+        eadk_timing_msleep(500);
+    }
+
+    eadk_display_push_rect_uniform(eadk_screen_rect, 0x00);
+}
+
+void handle_binds() {
+    if (dbg_just_released(eadk_key_minus)) {
+        debug_flip_sig(PAUSE);
+        if (debug_has(PAUSE)) debug_add(DEBUG);
+        eadk_display_push_rect_uniform((eadk_rect_t){ 100, 0, 220, 40 }, 0x00);
+    }
+
+    if (dbg_just_released(eadk_key_ok)) {
+        menu_select_rom();
+        debug_add(RESET);
+    }
+
+    if (dbg_just_released(eadk_key_back)) debug_add(RESET);
+
+    if (dbg_just_released(eadk_key_var)) {
+        debug_flip_sig(DEBUG);
+        clear_debug_panel();
+        if (debug_has(DEBUG)) display_debug_panel(ram[PC] << 8 | ram[PC+1]);
+    }
 }
 
 // ----- Instructions -----
@@ -698,10 +704,7 @@ void step() {
 
     u16 instr = (ram_read(PC) << 8) | ram_read(PC + 1);
 
-    if (debug_has(DEBUG)) {
-        debug_instr(instr);
-        debug_pc();
-    }
+    if (debug_has(PAUSE) && debug_has(DEBUG)) display_debug_panel(instr);
 
     while (debug_has(PAUSE)) {
         fetch_dbg_kb();
@@ -866,6 +869,8 @@ int main() {
 
             // Execute IPF
             for (u16 i = 0; (i < CPU_HZ/REG_HZ) && !disp_wait; i++) step();
+
+            if (debug_has(DEBUG)) display_debug_panel(ram[PC] << 8 | ram[PC+1]);
 
             disp_wait = 0;
 
