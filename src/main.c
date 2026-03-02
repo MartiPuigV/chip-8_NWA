@@ -22,22 +22,10 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint64_t u64;
 
-/*
-typedef enum {
-    CHIP8  = 0,
-    SCHIP  = 1,
-} Variant;
-*/
-
 static const u16 SMALL_FONT_ADDR  = 0x00;
-// static const u16 BIG_FONT_ADDR    = 0x50;
-// The digits can be stored anywhere in the interpreters
-// allocated space, [0 - 511]
 static const u16 RAM_PROGRAM_BASE   = 0x200; // 512
-// static const u16 RAM_PROGRAM_ETI660 = 0x600; // 1536
-// static const u16 RAM_END            = 0xFFF; // 4095
 
-static const u8 SCALE = 5; // Changes based on variant
+static const u8 SCALE = 5;
 static const eadk_color_t FORE = 0xFFFF;
 static const eadk_color_t BACK = 0x0000;
 static const eadk_color_t DIFF = FORE - BACK;
@@ -61,22 +49,6 @@ static const u8 SMALL_FONT[0x50] = {
     0xF0, 0x80, 0xF0, 0x80, 0xF0,
     0xF0, 0x80, 0xF0, 0x80, 0x80,
 };
-
-/*
-static const u8 BIG_FONT[100] = {
-    0x3C, 0x7E, 0xE7, 0xC3, 0xC3, 0xC3, 0xC3, 0xE7, 0x7E, 0x3C, // big 0
-    0x18, 0x38, 0x58, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, // big 1
-    0x3E, 0x7F, 0xC3, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xFF, 0xFF, // big 2
-    0x3C, 0x7E, 0xC3, 0x03, 0x0E, 0x0E, 0x03, 0xC3, 0x7E, 0x3C, // big 3
-    0x06, 0x0E, 0x1E, 0x36, 0x66, 0xC6, 0xFF, 0xFF, 0x06, 0x06, // big 4
-    0xFF, 0xFF, 0xC0, 0xC0, 0xFC, 0xFE, 0x03, 0xC3, 0x7E, 0x3C, // big 5
-    0x3E, 0x7C, 0xE0, 0xC0, 0xFC, 0xFE, 0xC3, 0xC3, 0x7E, 0x3C, // big 6
-    0xFF, 0xFF, 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x60, 0x60, // big 7
-    0x3C, 0x7E, 0xC3, 0xC3, 0x7E, 0x7E, 0xC3, 0xC3, 0x7E, 0x3C, // big 8
-    0x3C, 0x7E, 0xC3, 0xC3, 0x7F, 0x3F, 0x03, 0x03, 0x3E, 0x7C  // big 9
-    // Thanks Gulrak
-};
-*/
 
 // Handmade ROM to display "N0 R0M"
 static const u8 NOROM[54] = {
@@ -109,14 +81,13 @@ static const eadk_key_t keys[16] = {
 
 // ----- Globals -----
 
-// static Variant variant = CHIP8;
-
-static const u8  REG_HZ = 60; // Maybe ?
-static const u64 CPU_HZ = REG_HZ * 15; // Make it change with variant
+static const u8  REG_HZ = 60;
+static const u64 CPU_HZ = REG_HZ * 15;
 
 static u8 ram[4096] = {0};
 static u8 rom[4096] = {0};
 static u8 V[16]     = {0};
+
 // Special registers
 static u16 PC = RAM_PROGRAM_BASE;
 static u16 II = 0x0; // Really I, but it looks ugly in editor
@@ -129,11 +100,8 @@ static u8  kb[16]    = {0};
 static u8 _kb[16]    = {0}; // Previous kb buffer
 
 // Screen is 64px wide and 32px high
-// To be implemented: variable screen resolutions
 static u8 screen[32 * 64] = {0};
 static u8 disp_wait       =  0;
-
-// static u8 extended_mode = 0;
 
 // -~-~- Debug -~-~-
 
@@ -160,13 +128,7 @@ void load_small_font() {
     memcpy(ram + SMALL_FONT_ADDR, SMALL_FONT, 0x50);
 }
 
-void load_big_font() {
-    // memcpy(ram + BIG_FONT_ADDR, BIG_FONT, 100);
-    ;
-}
-
 void load_rom() {
-    // if (!(rom[0]<<8) | rom[1])) memcpy(rom, NOROM, 54 * sizeof(u8));
     memcpy(ram + RAM_PROGRAM_BASE, rom, 3584 * sizeof(u8));
 }
 
@@ -180,7 +142,6 @@ void reset_vregs() {
 
 void reset_debug_mask() {
     debug_mask = RESET;
-    // debug_mask &= 1; // Only keep debug, if it already was there
 }
 
 void reset_seq() {
@@ -266,9 +227,8 @@ void fetch_dbg_kb() {
 
 // ----- Debug -----
 
-unsigned char* u16tos(u16 instr) {
+void u16tos(unsigned char* digits, u16 instr) {
     // Unsigned 16 bits to string of hex
-    unsigned char* digits = malloc(5 * sizeof(unsigned char));
 
     digits[0] = (instr >> 12) & 0xF;
     digits[1] = X(instr);
@@ -280,20 +240,18 @@ unsigned char* u16tos(u16 instr) {
         unsigned char digit = digits[i];
         digits[i] = (digit > 9) ? 'A' + (digit - 10) : '0' + digit;
     }
-
-    return digits;
 }
 
 void debug_instr(u16 instr) {
-    unsigned char* ihex = u16tos(instr);
+    unsigned char ihex[5] = {0};
+    u16tos(ihex, instr);
     eadk_display_draw_string((const char*)ihex, (eadk_point_t){ 40, 0 }, 1, eadk_color_red, eadk_color_black);
-    free(ihex);
 }
 
 void debug_pc() {
-    unsigned char* ihex = u16tos(PC);
+    unsigned char ihex[5] = {0};
+    u16tos(ihex, PC);
     eadk_display_draw_string((const char*)ihex, (eadk_point_t){ 40, 20 }, 1, eadk_color_red, eadk_color_black);
-    free(ihex);
 }
 
 u8 dbg_just_released(eadk_key_t key) {
@@ -336,7 +294,7 @@ void menu_select_rom() {
     const int records = extapp_fileListWithExtension(rom_names, 0xFF, "ch8");
 
     if (records < 1) { // -1 err or 0 no .ch8 files
-        draw_string_centered("Couldn't find any ROMs", 0xFFFF, 0x00);
+        draw_string_centered("Couldn't find any ROMs (.ch8)", 0xFFFF, 0x00);
         eadk_timing_msleep(5000);
         return;
     }
@@ -349,8 +307,8 @@ void menu_select_rom() {
         fetch_dbg_kb();
 
         if (dbg_just_released(eadk_key_plus) || dbg_just_released(eadk_key_up)) ++idx;
-        else if (dbg_just_released(eadk_key_minus) || dbg_just_released(eadk_key_down)) --idx;
-        else if (dbg_just_released(eadk_key_ok) || dbg_just_released(eadk_key_exe)) break;
+        else if (dbg_just_released(eadk_key_toolbox) || dbg_just_released(eadk_key_down)) --idx;
+        else if (dbg_just_released(eadk_key_ok) || dbg_just_released(eadk_key_backspace)) break;
         else continue;
 
         idx = (idx + records) % records;
@@ -361,9 +319,9 @@ void menu_select_rom() {
     const char* buffer = extapp_fileRead(rom_names[idx], &file_size);
 
     if (file_size > 3584) {
-        draw_string_centered("ROM size over 3584 bytes", 0xFFFF, 0x00);
+        draw_string_centered("ROM size is over 3584 bytes", 0xFFFF, 0x00);
         eadk_timing_msleep(500);
-        menu_select_rom(); // Don't like this @fixme
+        menu_select_rom();
     } else {
         memset(rom, 0, 4096 * sizeof(u8));
         memcpy(rom, buffer, file_size);
@@ -375,7 +333,7 @@ void menu_select_rom() {
 }
 
 void handle_binds() {
-    if (dbg_just_released(eadk_key_minus)) {
+    if (dbg_just_released(eadk_key_toolbox)) {
         debug_flip_sig(PAUSE);
         if (debug_has(PAUSE)) debug_add(DEBUG);
         eadk_display_push_rect_uniform((eadk_rect_t){ 100, 0, 220, 40 }, 0x00);
@@ -396,8 +354,6 @@ void handle_binds() {
 }
 
 // ----- Instructions -----
-
-// -~-~- CHIP-8 -~-~-
 
 void CLS() { // 0x00E0
     memset(screen, 0, sizeof(u8) * 32 * 64);
@@ -455,21 +411,18 @@ void LD_V_VY(u16 instr) { // 0x8xy0
 }
 
 void OR(u16 instr) { // 0x8xy1
-    // V[15] *= (variant >= SCHIP); // @quirk
     V[ X(instr) ] |= V [ Y(instr) ];
     V[15] = 0;
     // V[x] = V[x] | V[y]
 }
 
 void AND(u16 instr) { // 0x8xy2
-    // V[15] *= (variant >= SCHIP); // @quirk
     V[ X(instr) ] &= V [ Y(instr) ];
     V[15] = 0;
     // V[x] = V[x] & V[y]
 }
 
 void XOR(u16 instr) { // 0x8xy3
-    // V[15] *= (variant >= SCHIP); // @quirk
     V[ X(instr) ] ^= V [ Y(instr) ];
     V[15] = 0;
     // V[x] = V[x] ^ V[y]
@@ -479,7 +432,6 @@ void ADD_V_VY(u16 instr) { // 0x8xy4
     u8 vy = V[ Y(instr) ];
     u8 x = X(instr);
     u16 sum = V[x] + vy;
-    // Refactor this to be like below
     u8 vf = (sum > 0xFF);
     V[x] = (sum & 0xFF);
     V[15] = vf;
@@ -489,7 +441,6 @@ void ADD_V_VY(u16 instr) { // 0x8xy4
 void SUB(u16 instr) { // 0x8xy5
     u8 vy = V[ Y(instr) ];
     u8 x = X(instr);
-
     u8 vf = (V[x] >= vy);
     V[x] -= vy;
     V[15] = vf;
@@ -497,8 +448,6 @@ void SUB(u16 instr) { // 0x8xy5
 }
 
 void SHR(u16 instr) { // 0x8xy6 {, Vy} ???
-    // @quirk
-    // u8 i = (variant < SCHIP) ? Y(instr) : X(instr);
     u8 y = Y(instr);
     u8 vf = V[y] & 1;
     V[ X(instr) ] = V[y] >> 1;
@@ -508,7 +457,6 @@ void SHR(u16 instr) { // 0x8xy6 {, Vy} ???
 void SUBN(u16 instr) { // 0x8xy7
     u8 vy = V[ Y(instr) ];
     u8 x = X(instr);
-
     u8 vf = (vy >= V[x]);
     V[x] = vy - V[x];
     V[15] = vf;
@@ -516,8 +464,6 @@ void SUBN(u16 instr) { // 0x8xy7
 }
 
 void SHL(u16 instr) { // 0x8xyE {, Vy} ???
-    // @quirk
-    // u8 i = (variant < SCHIP) ? Y(instr) : X(instr);
     u8 y = Y(instr);
     u8 vf = (V[y] >> 7) & 1;
     V[ X(instr) ] = V[y] << 1;
@@ -534,8 +480,6 @@ void LD_II(u16 instr) { // 0xAnnn
 }
 
 void JP_V0(u16 instr) { // 0xBnnn
-    // @quirk
-    // u8 i = (variant >= SCHIP) * X(instr);
     PC = ADDR(instr) + V[0];
 }
 
@@ -546,15 +490,16 @@ void RND(u16 instr) { // 0xCxkk
 }
 
 void DRW(u16 instr) { // 0xDxyn
-    // @quirk
     u8 n = (N(instr));
     u8 sprite[n];
     memcpy(sprite, ram + II, n);
 
     u8 x = X(instr);
     u8 y = Y(instr);
+
     write_sprite(sprite, n, V[x], V[y]);
     display_screen();
+
     disp_wait = 1;
 }
 
@@ -596,7 +541,6 @@ void LD_ST(u16 instr) { // 0xFx18
 }
 
 void ADD_II(u16 instr) { // 0xFx1E
-    // @quirk
     II += V[ X(instr) ];
 }
 
@@ -614,72 +558,13 @@ void LD_B(u16 instr) { // 0xFx33
 void LD_II_V(u16 instr) { // 0xFx55
     u8 x = X(instr);
     for (u16 i = 0; i <= x; ++i) ram_write(II + i, V[i]);
-    // if (variant == CHIP8)
     II += x + 1;
 }
 
 void LD_V_II(u16 instr) { // 0xFx65
     u8 x = X(instr);
     for (u16 i = 0; i <= x; ++i) V[i] = ram_read(II + i);
-    // if (variant == CHIP8)
     II += x + 1;
-}
-
-// -~-~- SCHIP v1.1 -~-~-
-
-void SCD(u16 instr) { // 0x00Cn
-    // @fixme @quirk
-    // scroll(screen, N(instr));
-    ;
-}
-
-void SCR() { // 0x00FB
-    // @fixme @quirk
-    ;
-}
-
-void SCL() { // 0x00FC
-    // @fixme @quirk
-    ;
-}
-
-void EXIT() { // 0x00FD
-    // @fixme
-    ;
-}
-
-void LOW() { // 0x00FE
-    // @fixme @quirk
-    // extended_mode = 0;
-    ;
-}
-
-void HIGH() { // 0x00FF
-    // @fixme @quirk
-    // extended_mode = 1;
-    ;
-}
-
-void DRW0(u16 instr) { // 0xDxy0
-    // @fixme @quirk
-    ;
-}
-
-void LD_BF(u16 instr) { // 0xFx30
-    // II = BIG_FONT_ADDR + 10 * X(instr);
-    ;
-}
-
-void LD_R_VX(u16 instr) { // 0xFx75
-    u8 x = X(instr);
-    if (x > 7) return;
-    // for (u8 i = 0; i <= x; ++i) storage[i] = V[i];
-}
-
-void LD_VX_R(u16 instr) { // 0xFx85
-    u8 x = X(instr);
-    if (x > 7) return;
-    // for (u8 i = 0; i <= x; ++i) V[i] = storage[i];
 }
 
 // -~-~- ERR -~-~-
@@ -688,12 +573,10 @@ void ERR(u16 instr) {
     // Debug for invalid instructions
     // Should only occur if you write your own ROMs
     char msg[27] = "Invalid instruction 0x    \0";
-    unsigned char* digits = u16tos(instr);
+    unsigned char digits[5] = {0};
+    u16tos(digits, instr);
     memcpy(msg + 22, digits, sizeof(char) * 4);
-    free(digits);
-
     debug_add(ABORT);
-
     eadk_display_draw_string(msg, (eadk_point_t){0}, 1, eadk_color_red, eadk_color_black);
 }
 
@@ -709,7 +592,7 @@ void step() {
     while (debug_has(PAUSE)) {
         fetch_dbg_kb();
         handle_binds();
-        if (dbg_just_released(eadk_key_exe)) break;
+        if (dbg_just_released(eadk_key_backspace)) break;
         if (debug_has(RESET)) return;
         eadk_timing_msleep(10);
     }
