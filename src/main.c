@@ -207,7 +207,7 @@ void display_screen() {
             SCALE, SCALE
         }, DIFF * screen[i] + BACK);
     }
-} // Thanks Janitor Raus
+} // Thanks Janitor Raus, for cleaner loop
 
 // ----- Keyboard -----
 

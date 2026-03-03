@@ -1,6 +1,7 @@
 # Chip-8 Emulator in C for NumWorks (NWA)
 
 A Chip-8 Emulator written in C. It is in the form of an NWA (NumWorks App).
+If you find any bugs or want to improve it, feel free to open an issue or pull request.
 
 ## Controls
 
@@ -33,15 +34,16 @@ Use this unofficial (but very handy) [site](https://yaya-cout.github.io/Numworks
 to your calculators filesystem. Ensure it ends in `.c8` or it won't be recognized. Having a long filename may
 be ugly in the menu selection -- please keep it simple for your own sake. Eg. `Tetris.ch8`
 
-## Credits
+## Credits & Aknowlegments
 
-(For links to docs, see `/resources`)
+Thanks to Cowgod for his documentation (albeit misleading, sometimes) [here](http://devernay.free.fr/hacks/chip8/C8TECH10.HTM)
 
-Thanks to Thomas P. Greene (AKA Cowgod) for his documentation
+Thanks to Tobiasvl for his documentation/guide [here](https://tobiasvl.github.io/blog/write-a-chip-8-emulator/)
 
-Thanks to tobiasvl for his documentation/guide
+Thanks to Gulrak for his documentation [here](https://chip8kb.gulrak.net/reference/variants/classic-chip-8/)
 
-Thanks to the Emulator Development Discord for being very helpful (@Janitor Raus, @Gulrak)
+Thanks to the Emulator Development Discord for being very helpful (mainly @Janitor Raus and @Gulrak, among others)
+Go check it out!
 
 Thanks to Yaya-Cout for the storage API for NWAs
 
